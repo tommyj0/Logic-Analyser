@@ -7,6 +7,10 @@ Examples:
     ./host/la.py capture --rate 10M --samples 65536 --pre 25 --trigger 0=r,3=1 -o spi.vcd
     ./host/la.py selftest
 
+Captures use channels 0-7 by default.  With 8 channels the FPGA packs two
+samples per RAM word, so up to 131072 samples fit; --channels 16 records all
+16 channels with up to 65536 samples.
+
 Trigger terms are CHANNEL=COND, comma separated, where COND is 0, 1,
 r (rising) or f (falling).  All terms must hold; edge terms fire when at
 least one of them has just changed into its level.
@@ -150,7 +154,10 @@ class Analyser:
 
     def capture(self, rate, samples, pre_percent, trigger, test_mode=False,
                 groups=None, timeout=None):
-        depth = self.mem_bytes // (self.channels // 8)
+        ngroups = self.channels // 8
+        groups = list(range(ngroups)) if groups is None else groups
+        # one byte per enabled group per sample; a single group is packed
+        depth = self.mem_bytes // len(groups)
         n = min(max(4, (samples + 3) // 4 * 4), depth)
         mask, value, edge = trigger
         if mask:
@@ -160,8 +167,6 @@ class Analyser:
             d = n                               # trigger immediately
         divider = max(0, round(CLK_HZ / rate) - 1)
 
-        ngroups = self.channels // 8
-        groups = list(range(ngroups)) if groups is None else groups
         disabled = sum(1 << g for g in range(4) if g not in groups)
         flags = (disabled << 2) | (FLAG_INT_TEST if test_mode else 0)
 
@@ -264,14 +269,12 @@ def cmd_info(la, args):
 def cmd_capture(la, args):
     la.metadata()
     trigger = parse_trigger(args.trigger, la.channels)
-    groups = None
-    if args.channels:
-        groups = sorted({(c // 8) for c in range(args.channels)})
+    chans = min(args.channels, la.channels)
+    groups = sorted({(c // 8) for c in range(chans)})
     print("armed, waiting for trigger..." if trigger[0] else "capturing...", file=sys.stderr)
     samples, trig, rate = la.capture(parse_rate(args.rate), args.samples, args.pre,
                                      trigger, test_mode=args.test_pattern,
                                      groups=groups, timeout=args.timeout)
-    chans = args.channels or la.channels
     out = args.output
     if out.endswith(".csv"):
         write_csv(out, samples, rate, chans)
@@ -284,15 +287,20 @@ def cmd_capture(la, args):
 def cmd_selftest(la, args):
     la.metadata()
     ok = True
-    for divider in (0, 1, 9, 99):
-        rate = CLK_HZ / (divider + 1)
-        samples, _, _ = la.capture(rate, 4096, 0, (0, 0, 0), test_mode=True)
-        step = divider + 1
-        bad = [k for k in range(1, len(samples))
-               if (samples[k] - samples[k - 1]) & 0xFFFF != step & 0xFFFF]
-        status = "ok" if not bad else f"FAIL ({len(bad)} bad, first at {bad[0]})"
-        print(f"rate {rate / 1e6:8.3f} MHz: {len(samples)} samples {status}")
-        ok &= not bad
+    for groups, mask in (([0, 1], 0xFFFF), ([0], 0xFF)):
+        for divider in (0, 1, 9, 99):
+            rate = CLK_HZ / (divider + 1)
+            # 8 channels: use more than 64K samples so the packed depth is tested
+            n = 4096 if len(groups) > 1 else 131072
+            samples, _, _ = la.capture(rate, n, 0, (0, 0, 0), test_mode=True,
+                                       groups=groups)
+            step = divider + 1
+            bad = [k for k in range(1, len(samples))
+                   if (samples[k] - samples[k - 1]) & mask != step & mask]
+            status = "ok" if not bad else f"FAIL ({len(bad)} bad, first at {bad[0]})"
+            print(f"{8 * len(groups):2d} ch, rate {rate / 1e6:8.3f} MHz: "
+                  f"{len(samples)} samples {status}")
+            ok &= not bad
     sys.exit(0 if ok else 1)
 
 
@@ -312,8 +320,9 @@ def main():
     cap.add_argument("-n", "--samples", type=int, default=16384)
     cap.add_argument("-t", "--trigger", default="", help="e.g. 0=r,3=1")
     cap.add_argument("--pre", type=int, default=10, help="pre-trigger percentage")
-    cap.add_argument("--channels", type=int, choices=(8, 16),
-                     help="only upload the first 8 or all 16 channels")
+    cap.add_argument("--channels", type=int, choices=(8, 16), default=8,
+                     help="record channels 0-7 (default, up to 131072 samples) "
+                          "or all 16 (up to 65536)")
     cap.add_argument("--test-pattern", action="store_true",
                      help="sample the internal counter instead of the probes")
     cap.add_argument("--timeout", type=float, default=None,

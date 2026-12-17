@@ -13,7 +13,7 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 module top #(
-    parameter ADDR_W = 16,              // 65536 samples x 16 channels
+    parameter ADDR_W = 16,              // 65536 x 16 channels, or 131072 x 8 packed
     parameter CLK_HZ = 100_000_000,
     parameter BAUD   = 4_000_000
 )(

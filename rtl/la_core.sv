@@ -53,7 +53,7 @@ assign rx_strobe_o = rx_valid;
 //------------------------------------------------------------------------------
 logic                cmd_reset, cmd_run, cmd_id, cmd_meta;
 logic [23:0]         divider;
-logic [ADDR_W:0]     read_count, delay_count;
+logic [ADDR_W+1:0]   read_count, delay_count;
 logic [CHANNELS-1:0] trig_mask, trig_value, trig_edge;
 /* verilator lint_off UNUSEDSIGNAL */
 logic [31:0]         flags;          // only the group and test-mode bits are implemented

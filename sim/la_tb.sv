@@ -209,6 +209,47 @@ initial begin
                         sample_at(i, n, 1), sample_at(i - 1, n, 1)));
     check((sample_at(trig, n, 1) & 16'h000E) == 16'h000A, "level capture: trigger sample does not match");
 
+    // ---- packed 8-channel mode: full 2*DEPTH test pattern, group 0 only ------
+    n = 2 * DEPTH;
+    sump_reset();
+    send_long(`SUMP_TRIG_MASK,   32'h0);
+    send_long(`SUMP_TRIG_VALUE,  32'h0);
+    send_long(`SUMP_TRIG_CONFIG, 32'h0800_0000);
+    send_long(`SUMP_DIVIDER,     32'd0);
+    send_long(`SUMP_READ_COUNT,  n / 4 - 1);
+    send_long(`SUMP_DELAY_COUNT, n / 4 - 1);
+    send_long(`SUMP_FLAGS,       32'h0000_0800 | (32'b1110 << 2));
+    rxn = 0;
+    send_byte(`SUMP_RUN);
+    expect_bytes(n, "packed test pattern capture");
+    for (i = 1; i < n; i++)
+        check(8'(sample_at(i, n, 1) - sample_at(i - 1, n, 1)) == 8'd1,
+              $sformatf("packed test pattern: sample %0d = %h after %h", i,
+                        sample_at(i, n, 1), sample_at(i - 1, n, 1)));
+
+    // ---- packed mode, group 1 only, edge trigger after the buffer wraps ----
+    // divider 255 makes stim[15:8] count by one per sample; ch15 rises every
+    // 256 samples, so the trigger lands after the 1023-sample history fills
+    // and the 1024 post-trigger samples push the write pointer past the end.
+    n = 2 * DEPTH; d = DEPTH; trig = n - d - 1;
+    sump_reset();
+    send_long(`SUMP_TRIG_MASK,   32'h0000_8000);
+    send_long(`SUMP_TRIG_VALUE,  32'h0000_8000);
+    send_long(`SUMP_TRIG_EDGE,   32'h0000_8000);
+    send_long(`SUMP_TRIG_CONFIG, 32'h0800_0000);
+    send_long(`SUMP_DIVIDER,     32'd255);
+    send_long(`SUMP_READ_COUNT,  n / 4 - 1);
+    send_long(`SUMP_DELAY_COUNT, d / 4 - 1);
+    send_long(`SUMP_FLAGS,       32'b1101 << 2);
+    rxn = 0;
+    send_byte(`SUMP_RUN);
+    expect_bytes(n, "packed edge trigger capture");
+    for (i = 1; i < n; i++)
+        check(8'(sample_at(i, n, 1) - sample_at(i - 1, n, 1)) == 8'd1,
+              $sformatf("packed edge capture: sample %0d = %h after %h", i,
+                        sample_at(i, n, 1), sample_at(i - 1, n, 1)));
+    check(sample_at(trig, n, 1) == 16'h0080, $sformatf("packed edge capture: trigger sample = %h", sample_at(trig, n, 1)));
+
     // ---- abort an armed capture --------------------------------------------
     stim_run = 1'b0;
     sump_reset();

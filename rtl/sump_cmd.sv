@@ -24,21 +24,21 @@ module sump_cmd #(
 
     // configuration
     output logic [23:0]         divider_o,
-    output logic [ADDR_W:0]     read_count_o,   // samples, clamped to DEPTH
-    output logic [ADDR_W:0]     delay_count_o,  // samples, clamped to DEPTH
+    output logic [ADDR_W+1:0]   read_count_o,   // samples, clamped to 2 * DEPTH
+    output logic [ADDR_W+1:0]   delay_count_o,  // (capture clamps to its mode's depth)
     output logic [CHANNELS-1:0] trig_mask_o,
     output logic [CHANNELS-1:0] trig_value_o,
     output logic [CHANNELS-1:0] trig_edge_o,
     output logic [31:0]         flags_o
 );
 
-localparam [ADDR_W:0] DEPTH = (ADDR_W+1)'(1) << ADDR_W;
+localparam [ADDR_W+1:0] MAX_N = (ADDR_W+2)'(1) << (ADDR_W + 1);   // packed depth
 
-// (field + 1) * 4, saturated to DEPTH
-function automatic [ADDR_W:0] to_samples(input logic [31:0] field);
+// (field + 1) * 4, saturated to MAX_N
+function automatic [ADDR_W+1:0] to_samples(input logic [31:0] field);
     logic [33:0] n;
     n = ({2'b00, field} + 34'd1) << 2;
-    to_samples = (n > 34'(DEPTH)) ? DEPTH : n[ADDR_W:0];
+    to_samples = (n > 34'(MAX_N)) ? MAX_N : n[ADDR_W+1:0];
 endfunction
 
 logic        long_q;      // collecting long-command data bytes

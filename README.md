@@ -4,7 +4,8 @@
 
 A 16-channel logic analyser for the Xilinx Basys 3 (`xc7a35tcpg236-1`). It
 samples at up to **100 MHz** (the board's oscillator) into a 64K-sample
-block-RAM buffer with a configurable pre-trigger window. The board talks to
+block-RAM buffer (128K samples when only 8 channels are used) with a
+configurable pre-trigger window. The board talks to
 the host over the **micro-USB** port: the FT2232's second channel is a USB-UART,
 which shows up as `/dev/ttyUSB1` on Linux.
 
@@ -119,9 +120,13 @@ must have changed into their trigger level. A reset (`00`) clears it, so
 standard clients are unaffected.
 
 Limits: one trigger stage; no RLE, demux, noise filter or external clock.
-Capture depth is 65536 samples regardless of how many groups are enabled. If
-you enable only 8 channels in sigrok, keep the sample count at or below
-65536.
+
+Capture depth depends on how many 8-channel groups are enabled. With both
+groups (16 channels) it is 65536 samples. With one group (channels 0-7 or
+8-15) two samples are packed into each RAM word, so it is 131072 samples. The
+metadata reports 128 KiB of sample memory, so sigrok works out the right
+limit for either case. `host/la.py` records channels 0-7 by default; pass
+`--channels 16` for all 16.
 
 Change `ADDR_W` or `BAUD` in `rtl/top.sv`, and pass `--baud` to the host
 tool to match.

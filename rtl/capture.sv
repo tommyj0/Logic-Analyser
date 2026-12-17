@@ -11,6 +11,10 @@
 // Trigger (stage 0): every channel in mask must equal value.  Channels that
 // are also in the edge mask must additionally have differed from value in the
 // previous sample for at least one of them (i.e. edge into the condition).
+//
+// 8-channel packing: with 16 channels, if exactly one 8-channel group is
+// enabled, each RAM word holds two consecutive samples of that group (byte
+// lanes, low lane first), so the buffer holds 2 * 2**ADDR_W samples.
 //////////////////////////////////////////////////////////////////////////////////
 
 module capture #(
@@ -22,8 +26,8 @@ module capture #(
     input  logic [CHANNELS-1:0] sample_i,
 
     input  logic [23:0]         divider_i,
-    input  logic [ADDR_W:0]     read_count_i,
-    input  logic [ADDR_W:0]     delay_count_i,
+    input  logic [ADDR_W+1:0]   read_count_i,   // up to 2 * 2**ADDR_W
+    input  logic [ADDR_W+1:0]   delay_count_i,
     input  logic [CHANNELS-1:0] trig_mask_i,
     input  logic [CHANNELS-1:0] trig_value_i,
     input  logic [CHANNELS-1:0] trig_edge_i,
@@ -41,7 +45,9 @@ module capture #(
 );
 
 localparam NGROUPS = CHANNELS / 8;
-localparam [ADDR_W:0] DEPTH = (ADDR_W+1)'(1) << ADDR_W;
+localparam CNT_W   = ADDR_W + 2;               // sample counts, up to 2 * DEPTH
+localparam PTR_W   = ADDR_W + 1;               // sample index (byte slot when packed)
+localparam [CNT_W-1:0] DEPTH = CNT_W'(1) << ADDR_W;
 
 localparam [2:0] S_IDLE  = 3'd0,
                  S_ARMED = 3'd1,   // filling pre-trigger history, waiting for trigger
@@ -53,12 +59,13 @@ localparam [2:0] S_IDLE  = 3'd0,
 
 logic [2:0]          state_q;
 logic [23:0]         div_cnt_q;
-logic [ADDR_W-1:0]   wp_q;         // next write address
-logic [ADDR_W-1:0]   rp_q;         // read address (walks backwards)
-logic [ADDR_W:0]     fill_q;       // samples stored since arm (saturating)
-logic [ADDR_W:0]     post_q;       // post-trigger samples still to store
-logic [ADDR_W:0]     remain_q;     // samples still to send
-logic [ADDR_W:0]     n_q, d_q, pre_q;
+logic [PTR_W-1:0]    wp_q;         // next write sample index
+logic [PTR_W-1:0]    rp_q;         // read sample index (walks backwards)
+logic [CNT_W-1:0]    fill_q;       // samples stored since arm (saturating)
+logic [CNT_W-1:0]    post_q;       // post-trigger samples still to store
+logic [CNT_W-1:0]    remain_q;     // samples still to send
+logic [CNT_W-1:0]    n_q, d_q, pre_q, depth_q;
+logic                pack_q;       // two 8-bit samples per RAM word
 logic [CHANNELS-1:0] prev_q;
 logic                rwait_q;
 logic [1:0]          grp_q;
@@ -66,24 +73,50 @@ logic [31:0]         word_q;
 
 // registered write port, eases timing into the (large) RAM
 logic                we_q;
+logic [NGROUPS-1:0]  be_q;
 logic [ADDR_W-1:0]   waddr_q;
 logic [CHANNELS-1:0] wdata_q;
 logic [CHANNELS-1:0] rdata;
+logic [ADDR_W-1:0]   raddr;
+
+assign raddr = pack_q ? rp_q[ADDR_W:1] : rp_q[ADDR_W-1:0];
 
 sample_ram #(.WIDTH(CHANNELS), .ADDR_W(ADDR_W)) ram (
     .clk(clk),
     .we_i(we_q),
+    .be_i(be_q),
     .waddr_i(waddr_q),
     .wdata_i(wdata_q),
-    .raddr_i(rp_q),
+    .raddr_i(raddr),
     .rdata_o(rdata)
 );
 
+// packing: only for 16 channels with exactly one group enabled
+logic                pack_w;
+logic [7:0]          pack_byte;    // the enabled group's 8 channels
+logic [NGROUPS-1:0]  pack_be;      // byte lane for sample index wp_q
+logic [7:0]          rd_byte;      // byte lane for sample index rp_q
+generate
+    if (NGROUPS == 2) begin : g_pack
+        assign pack_w    = group_en_i[0] ^ group_en_i[1];
+        assign pack_byte = group_en_i[0] ? sample_i[7:0] : sample_i[15:8];
+        assign pack_be   = {wp_q[0], !wp_q[0]};
+        assign rd_byte   = rp_q[0] ? rdata[15:8] : rdata[7:0];
+    end else begin : g_nopack
+        assign pack_w    = 1'b0;
+        assign pack_byte = sample_i[7:0];
+        assign pack_be   = '1;
+        assign rd_byte   = rdata[7:0];
+    end
+endgenerate
+
 // arm-time limits
-logic [ADDR_W:0] n_w, d_w, pre_w;
-assign n_w   = (read_count_i == '0) ? (ADDR_W+1)'(1) : read_count_i;
-assign d_w   = (delay_count_i > n_w) ? n_w : delay_count_i;
-assign pre_w = (n_w > d_w) ? n_w - d_w - 1'b1 : '0;
+logic [CNT_W-1:0] depth_w, rc_w, n_w, d_w, pre_w;
+assign depth_w = pack_w ? DEPTH << 1 : DEPTH;
+assign rc_w    = (read_count_i > depth_w) ? depth_w : read_count_i;
+assign n_w     = (rc_w == '0) ? CNT_W'(1) : rc_w;
+assign d_w     = (delay_count_i > n_w) ? n_w : delay_count_i;
+assign pre_w   = (n_w > d_w) ? n_w - d_w - 1'b1 : '0;
 
 // sampling and trigger
 logic tick, level_ok, edge_used, edge_ok, trig_hit;
@@ -116,6 +149,8 @@ always_ff @(posedge clk) begin
                     n_q       <= n_w;
                     d_q       <= d_w;
                     pre_q     <= pre_w;
+                    depth_q   <= depth_w;
+                    pack_q    <= pack_w;
                     fill_q    <= '0;
                     wp_q      <= '0;
                     div_cnt_q <= divider_i;   // first sample on the next clock
@@ -127,11 +162,12 @@ always_ff @(posedge clk) begin
                 div_cnt_q <= tick ? '0 : div_cnt_q + 1'b1;
                 if (tick) begin
                     we_q    <= 1'b1;
-                    waddr_q <= wp_q;
-                    wdata_q <= sample_i;
+                    waddr_q <= pack_q ? wp_q[ADDR_W:1] : wp_q[ADDR_W-1:0];
+                    be_q    <= pack_q ? pack_be : '1;
+                    wdata_q <= pack_q ? {NGROUPS{pack_byte}} : sample_i;
                     wp_q    <= wp_q + 1'b1;
                     prev_q  <= sample_i;
-                    if (fill_q != DEPTH)
+                    if (fill_q != depth_q)
                         fill_q <= fill_q + 1'b1;
 
                     if (state_q == S_ARMED) begin
@@ -145,7 +181,7 @@ always_ff @(posedge clk) begin
                         end
                     end else begin
                         post_q <= post_q - 1'b1;
-                        if (post_q == (ADDR_W+1)'(1)) begin
+                        if (post_q == CNT_W'(1)) begin
                             rp_q    <= wp_q;
                             state_q <= S_DRAIN;
                         end
@@ -167,7 +203,7 @@ always_ff @(posedge clk) begin
             S_RWAIT: begin
                 rwait_q <= 1'b1;
                 if (rwait_q) begin
-                    word_q  <= 32'(rdata);
+                    word_q  <= pack_q ? 32'({NGROUPS{rd_byte}}) : 32'(rdata);
                     grp_q   <= '0;
                     state_q <= S_SEND;
                 end
@@ -178,7 +214,7 @@ always_ff @(posedge clk) begin
                     if (last_grp) begin
                         remain_q <= remain_q - 1'b1;
                         rp_q     <= rp_q - 1'b1;
-                        state_q  <= (remain_q == (ADDR_W+1)'(1)) ? S_IDLE : S_RADDR;
+                        state_q  <= (remain_q == CNT_W'(1)) ? S_IDLE : S_RADDR;
                     end else
                         grp_q <= grp_q + 1'b1;
                 end
