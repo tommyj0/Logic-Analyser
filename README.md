@@ -28,6 +28,22 @@ sigrok-cli and PulseView (`ols` driver) as well as the bundled Python tool.
 
 Inputs are LVCMOS33. **Do not connect 5 V signals directly.**
 
+### Status LEDs
+
+| LED       | Meaning                                                                 |
+|-----------|-------------------------------------------------------------------------|
+| LD0       | **Armed:** capturing and waiting for the trigger (or for the pre-trigger history to fill) |
+| LD1       | **Triggered:** recording the post-trigger samples                       |
+| LD2       | **Uploading:** sending the capture to the host                          |
+| LD3       | **Host activity:** lit for about 80 ms after each byte received from the PC |
+| LD4-LD7   | unused (off)                                                            |
+| LD8-LD15  | live level of channels 0-7 (JA pins), sampled continuously             |
+
+A normal capture lights LD0, then LD1, then LD2, then all three go out. LD0
+staying on means the trigger condition hasn't happened yet. At 100 MHz with no
+trigger, the capture is too quick to see and you'll mostly notice LD2 and LD3.
+A fast-toggling input on LD8-LD15 shows as a dim glow.
+
 ## Requirements
 
 - [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build). The scripts
@@ -56,7 +72,8 @@ Inputs are LVCMOS33. **Do not connect 5 V signals directly.**
 ./host/la.py selftest                                # check the internal test pattern
 ./host/la.py capture -r 100M -n 65536 -o cap.vcd     # capture immediately
 ./host/la.py capture -r 10M -n 20000 --pre 25 -t 0=f,1=1 -o cap.vcd
-gtkwave cap.vcd                                      # or: surfer cap.vcd
+./scripts/view.sh cap.vcd                            # open in gtkwave, all channels added
+./scripts/view.sh --surfer cap.vcd                   # or surfer / --pulseview
 ```
 
 Trigger terms are `CHANNEL=COND`, where COND is `0`, `1`, `r` (rising) or
