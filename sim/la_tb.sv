@@ -22,6 +22,9 @@ wire         host_rx;                // out of the FPGA
 logic [15:0] stim = '0;
 logic        stim_run = 1'b1;
 wire  [7:0]  jc;
+wire  [7:0]  jxadc;
+wire  [7:0]  ja = stim[7:0];
+wire  [7:0]  jb = stim[15:8];
 wire  [15:0] led;
 
 always #5 clk = ~clk;                // 100 MHz
@@ -35,9 +38,10 @@ top #(.ADDR_W(ADDR_W), .BAUD(BAUD)) dut (
     .rst_btn_i(rst_btn),
     .uart_rx_i(host_tx),
     .uart_tx_o(host_rx),
-    .ja_i(stim[7:0]),
-    .jb_i(stim[15:8]),
-    .jc_o(jc),
+    .ja(ja),
+    .jb(jb),
+    .jc(jc),
+    .jxadc(jxadc),
     .led_o(led)
 );
 

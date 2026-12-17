@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Host tool for the Basys 3 logic analyser (SUMP protocol over the USB-UART).
+"""Host tool for the Basys 3 debug machine: a logic analyser (SUMP protocol
+over the USB-UART) and a USB-to-serial bridge on a Pmod header.
 
 Examples:
     ./host/la.py info
     ./host/la.py capture --rate 100M --samples 8192 -o capture.vcd
     ./host/la.py capture --rate 10M --samples 65536 --pre 25 --trigger 0=r,3=1 -o spi.vcd
     ./host/la.py selftest
+    ./host/la.py serial -b 115200                  # terminal on JC pin 2 (TX) / pin 3 (RX)
+    ./host/la.py serial --header jxadc --tx 1 --rx 7 -b 9600 --parity E
+    ./host/la.py serial --detach                   # release the header pins
 
 Captures use channels 0-7 by default.  With 8 channels the FPGA packs two
 samples per RAM word, so up to 131072 samples fit; --channels 16 records all
@@ -14,6 +18,12 @@ samples per RAM word, so up to 131072 samples fit; --channels 16 records all
 Trigger terms are CHANNEL=COND, comma separated, where COND is 0, 1,
 r (rising) or f (falling).  All terms must hold; edge terms fire when at
 least one of them has just changed into its level.
+
+The serial bridge shares the USB-UART with the analyser.  `serial` attaches
+the target port and switches the link to a transparent pipe; Ctrl-] in the
+terminal sends a UART break, which returns the board to SUMP mode.  The port
+stays attached (and buffers what the target sends) while you capture.  Every
+command here starts with a break, so it works whichever mode the board is in.
 """
 
 import argparse
@@ -30,6 +40,7 @@ RESET, RUN, ID, METADATA = 0x00, 0x01, 0x02, 0x04
 DIVIDER, READ_DELAY, FLAGS = 0x80, 0x81, 0x82
 READ_COUNT, DELAY_COUNT = 0x83, 0x84
 TRIG_MASK, TRIG_VALUE, TRIG_CONFIG, TRIG_EDGE = 0xC0, 0xC1, 0xC2, 0xC3
+SERIAL_CFG, SERIAL_ENTER = 0xB0, 0xB1
 FLAG_INT_TEST = 1 << 11
 TRIG_START = 1 << 27
 
@@ -64,6 +75,37 @@ def parse_trigger(text, channels):
         if cond in ("r", "f"):
             edge |= bit
     return mask, value, edge
+
+
+HEADERS = {"ja": 0, "jb": 1, "jc": 2, "jxadc": 3}
+PARITY = {"N": 0, "E": 1, "O": 2}
+SERIAL_FIFO = 2048          # bytes buffered host -> target in the FPGA
+
+
+def pmod_pin_index(pin):
+    """Pmod pin number (1-4, 7-10) -> index 0-7 within the header."""
+    if 1 <= pin <= 4:
+        return pin - 1
+    if 7 <= pin <= 10:
+        return pin - 3
+    raise ValueError(f"Pmod pin {pin} is not a signal pin (use 1-4 or 7-10)")
+
+
+def serial_cfg_word(baud, header="jc", tx=2, rx=3, parity="N", stopbits=1, enable=True):
+    """Data word for SERIAL_CFG (field layout in rtl/headers/sump.vh)."""
+    cpb = round(CLK_HZ / baud)
+    if not 8 <= cpb < 1 << 20:
+        raise ValueError(f"baud {baud} out of range ({CLK_HZ // (1 << 20) + 1}"
+                         f" to {CLK_HZ // 8})")
+    if header.lower() not in HEADERS:
+        raise ValueError(f"unknown header '{header}' (use {', '.join(HEADERS)})")
+    if parity.upper() not in PARITY:
+        raise ValueError("parity must be N, E or O")
+    if stopbits not in (1, 2):
+        raise ValueError("stop bits must be 1 or 2")
+    return (cpb | HEADERS[header.lower()] << 20 | pmod_pin_index(tx) << 22
+            | pmod_pin_index(rx) << 25 | PARITY[parity.upper()] << 28
+            | (stopbits == 2) << 30 | int(enable) << 31)
 
 
 def parse_metadata(data):
@@ -109,6 +151,19 @@ class Analyser:
             elif timeout is not None and time.monotonic() - start > timeout:
                 break
         return bytes(buf)
+
+    def resync(self):
+        """UART break: back to SUMP mode, drop any half-sent command."""
+        self.port.flush()
+        self.port.send_break(0.01)      # the FPGA needs at least 1 ms
+        time.sleep(0.01)
+        self.port.reset_input_buffer()
+
+    def serial_attach(self, word, enter=True):
+        self.port.write(long_cmd(SERIAL_CFG, word))
+        if enter:
+            self.port.write(long_cmd(SERIAL_ENTER, 0))
+        self.port.flush()
 
     def reset(self):
         self.port.write(bytes([RESET] * 5))
@@ -304,6 +359,100 @@ def cmd_selftest(la, args):
     sys.exit(0 if ok else 1)
 
 
+def run_terminal(port, baud, frame_bits):
+    """Pipe stdin <-> the bridge until Ctrl-] (or EOF on a non-tty stdin)."""
+    import os
+    import select
+    import threading
+
+    stop = threading.Event()
+    out = sys.stdout.buffer
+
+    def reader():
+        while not stop.is_set():
+            data = port.read(4096)
+            if data:
+                out.write(data)
+                out.flush()
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+
+    # pace writes so the FPGA's host->target buffer never overflows
+    byte_rate = baud / frame_bits
+    budget = SERIAL_FIFO // 2
+    sent, start = 0, time.monotonic()
+
+    fd = sys.stdin.fileno()
+    tty = os.isatty(fd)
+    old = None
+    if tty:
+        import termios
+        import tty as ttymod
+        old = termios.tcgetattr(fd)
+        ttymod.setraw(fd)
+    try:
+        while True:
+            if tty:
+                select.select([fd], [], [])
+            data = os.read(fd, 1024)
+            if not data:
+                time.sleep(max(0.2, (sent - (time.monotonic() - start) * byte_rate) / byte_rate))
+                break
+            if tty and b"\x1d" in data:            # Ctrl-]
+                data = data[:data.index(b"\x1d")]
+                port.write(data)
+                break
+            for i in range(0, len(data), 64):
+                chunk = data[i:i + 64]
+                backlog = sent - (time.monotonic() - start) * byte_rate
+                if backlog < 0:
+                    sent, start, backlog = 0, time.monotonic(), 0
+                if backlog + len(chunk) > budget:
+                    time.sleep((backlog + len(chunk) - budget) / byte_rate)
+                port.write(chunk)
+                sent += len(chunk)
+    finally:
+        if old is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        stop.set()
+        thread.join(0.5)
+
+
+def cmd_serial(la, args):
+    if args.detach:
+        la.serial_attach(serial_cfg_word(115200, enable=False), enter=False)
+        print("serial port released", file=sys.stderr)
+        return
+    if args.exit:
+        print("back in SUMP mode (serial port still attached)", file=sys.stderr)
+        return
+    word = serial_cfg_word(args.baud_target, args.header, args.tx, args.rx,
+                           args.parity, args.stopbits)
+    actual = CLK_HZ / (word & 0xFFFFF)
+    if abs(actual - args.baud_target) / args.baud_target > 0.02:
+        print(f"warning: baud is {actual:.0f}, {100 * (actual / args.baud_target - 1):+.1f}% off",
+              file=sys.stderr)
+    frame_bits = 10 + (args.parity.upper() != "N") + (args.stopbits == 2)
+    if args.baud_target / frame_bits > args.baud / 10:
+        print("warning: the target is faster than the USB link; received data will be lost",
+              file=sys.stderr)
+    la.serial_attach(word, enter=True)
+    where = f"{args.header.upper()} TX pin {args.tx} / RX pin {args.rx}"
+    settings = f"{actual:.0f} {8}{args.parity.upper()}{args.stopbits}"
+    if args.no_term:
+        print(f"bridge on {where}, {settings}. Open {args.port} at {args.baud} baud; "
+              f"a break (or ./host/la.py serial --exit) returns to SUMP mode.",
+              file=sys.stderr)
+        return
+    print(f"bridge on {where}, {settings}. Ctrl-] to quit.", file=sys.stderr)
+    try:
+        run_terminal(la.port, args.baud_target, frame_bits)
+    finally:
+        la.resync()
+    print("\r\nback in SUMP mode (serial port still attached)", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -328,10 +477,29 @@ def main():
     cap.add_argument("--timeout", type=float, default=None,
                      help="give up if no trigger within this many seconds")
 
+    ser = sub.add_parser("serial", help="USB-to-serial bridge on a Pmod header")
+    ser.add_argument("-b", "--baud-target", type=int, default=115200, metavar="BAUD",
+                     help="target baud rate (default 115200)")
+    ser.add_argument("--header", default="jc", type=str.lower, choices=sorted(HEADERS),
+                     help="Pmod header (default jc; ja/jb share pins with the analyser)")
+    ser.add_argument("--tx", type=int, default=2, help="Pmod pin driven by the board (default 2)")
+    ser.add_argument("--rx", type=int, default=3, help="Pmod pin read by the board (default 3)")
+    ser.add_argument("--parity", default="N", type=str.upper, choices=sorted(PARITY))
+    ser.add_argument("--stopbits", type=int, default=1, choices=(1, 2))
+    mode = ser.add_mutually_exclusive_group()
+    mode.add_argument("--no-term", action="store_true",
+                      help="attach and switch to bridge mode, then exit; use any terminal "
+                           "at the USB link's baud rate")
+    mode.add_argument("--exit", action="store_true",
+                      help="only return to SUMP mode (the port stays attached)")
+    mode.add_argument("--detach", action="store_true", help="release the header pins")
+
     args = ap.parse_args()
     with open_port(args) as port:
         la = Analyser(port)
-        {"info": cmd_info, "capture": cmd_capture, "selftest": cmd_selftest}[args.cmd](la, args)
+        la.resync()
+        {"info": cmd_info, "capture": cmd_capture, "selftest": cmd_selftest,
+         "serial": cmd_serial}[args.cmd](la, args)
 
 
 if __name__ == "__main__":

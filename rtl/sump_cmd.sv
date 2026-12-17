@@ -15,6 +15,7 @@ module sump_cmd #(
     input  logic                rst,
     input  logic [7:0]          rx_data_i,
     input  logic                rx_valid_i,
+    input  logic                resync_i,       // drop any half-received long command
 
     // command strobes
     output logic                reset_o,
@@ -29,7 +30,12 @@ module sump_cmd #(
     output logic [CHANNELS-1:0] trig_mask_o,
     output logic [CHANNELS-1:0] trig_value_o,
     output logic [CHANNELS-1:0] trig_edge_o,
-    output logic [31:0]         flags_o
+    output logic [31:0]         flags_o,
+
+    // serial bridge extension
+    output logic [31:0]         serial_cfg_o,
+    output logic                serial_cfg_we_o,
+    output logic                serial_enter_o
 );
 
 localparam [ADDR_W+1:0] MAX_N = (ADDR_W+2)'(1) << (ADDR_W + 1);   // packed depth
@@ -56,9 +62,13 @@ always_ff @(posedge clk) begin
     run_o   <= 1'b0;
     id_o    <= 1'b0;
     meta_o  <= 1'b0;
+    serial_cfg_we_o <= 1'b0;
+    serial_enter_o  <= 1'b0;
+
+    if (rst || resync_i)
+        long_q <= 1'b0;
 
     if (rst) begin
-        long_q        <= 1'b0;
         byte_cnt_q    <= '0;
         divider_o     <= '0;
         read_count_o  <= to_samples(32'd1023);
@@ -67,7 +77,8 @@ always_ff @(posedge clk) begin
         trig_value_o  <= '0;
         trig_edge_o   <= '0;
         flags_o       <= '0;
-    end else if (rx_valid_i) begin
+        serial_cfg_o  <= '0;
+    end else if (rx_valid_i && !resync_i) begin
         if (long_q) begin
             data_q     <= data_next;
             byte_cnt_q <= byte_cnt_q + 1'b1;
@@ -85,6 +96,11 @@ always_ff @(posedge clk) begin
                     `SUMP_TRIG_MASK:   trig_mask_o   <= data_next[CHANNELS-1:0];
                     `SUMP_TRIG_VALUE:  trig_value_o  <= data_next[CHANNELS-1:0];
                     `SUMP_TRIG_EDGE:   trig_edge_o   <= data_next[CHANNELS-1:0];
+                    `SUMP_SERIAL_CFG: begin
+                                       serial_cfg_o    <= data_next;
+                                       serial_cfg_we_o <= 1'b1;
+                    end
+                    `SUMP_SERIAL_ENTER: serial_enter_o <= 1'b1;
                     default: ;         // other stages / trigger config: ignored
                 endcase
             end

@@ -2,7 +2,9 @@
 
 ## Overview
 
-A 16-channel logic analyser for the Xilinx Basys 3 (`xc7a35tcpg236-1`). It
+A debug machine for the Xilinx Basys 3 (`xc7a35tcpg236-1`): a 16-channel
+logic analyser plus a **USB-to-serial adapter** on a Pmod header of your
+choice (see [Serial bridge](#serial-bridge)). The analyser
 samples at up to **100 MHz** (the board's oscillator) into a 64K-sample
 block-RAM buffer (128K samples when only 8 channels are used) with a
 configurable pre-trigger window. The board talks to
@@ -21,7 +23,8 @@ sigrok-cli and PulseView (`ols` driver) as well as the bundled Python tool.
 |-------------|-----------------------------------------------------------|
 | Pmod JA     | channels 0-7                                              |
 | Pmod JB     | channels 8-15                                             |
-| Pmod JC     | demo output: counter, 12.5 MHz on JC0 down to 97.7 kHz on JC7 |
+| Pmod JC     | demo output: counter, 12.5 MHz on JC0 down to 97.7 kHz on JC7; default serial-bridge header |
+| Pmod JXADC  | serial bridge (optional)                                  |
 | micro-USB   | power, JTAG programming and the host UART                 |
 | btnC        | reset                                                     |
 | LD0-LD3     | armed, triggered, uploading, host activity                |
@@ -37,7 +40,10 @@ Inputs are LVCMOS33. **Do not connect 5 V signals directly.**
 | LD1       | **Triggered:** recording the post-trigger samples                       |
 | LD2       | **Uploading:** sending the capture to the host                          |
 | LD3       | **Host activity:** lit for about 80 ms after each byte received from the PC |
-| LD4-LD7   | unused (off)                                                            |
+| LD4       | **Serial attached:** the bridge is driving its TX pin                   |
+| LD5       | **Bridge mode:** the USB link is a serial pipe, not SUMP                |
+| LD6       | **Serial activity:** a byte sent or received on the target port         |
+| LD7       | **Serial error:** framing or parity error, or a buffer overflowed       |
 | LD8-LD15  | live level of channels 0-7 (JA pins), sampled continuously             |
 
 A normal capture lights LD0, then LD1, then LD2, then all three go out. LD0
@@ -59,6 +65,7 @@ A fast-toggling input on LD8-LD15 shows as a dim glow.
 ```sh
 ./scripts/check-tools.sh
 ./scripts/sim.sh la_tb          # self-checking system test (prints PASS)
+./scripts/sim.sh bridge_tb      # serial bridge test (prints PASS)
 ./scripts/lint.sh               # Verilator lint
 ./scripts/synth.sh              # Yosys synthesis -> build/top.json
 ./scripts/bitstream.sh          # nextpnr-xilinx + Project X-Ray -> build/top.bit
@@ -92,16 +99,60 @@ sigrok-cli -d ols:conn=/dev/ttyUSB1:serialcomm=4000000/8n1 \
 In PulseView, choose *Openbench Logic Sniffer & SUMP compatibles*, interface
 Serial Port, `/dev/ttyUSB1`, baud rate 4000000.
 
+## Serial bridge
+
+The board has one USB-UART, so the bridge and the analyser take turns on it.
+After reset the link speaks SUMP as before. `la.py serial` attaches the target
+port to a header and switches the link to a transparent pipe:
+
+```sh
+./host/la.py serial -b 115200                       # JC: TX on pin 2, RX on pin 3
+./host/la.py serial --header jxadc --tx 1 --rx 7 -b 9600 --parity E --stopbits 2
+```
+
+Press **Ctrl-]** to leave. That sends a UART break, which puts the board back
+in SUMP mode. The port stays attached, and up to 2 KB of target output is
+buffered while you capture. Run `la.py serial` again to see it. `la.py
+serial --detach` releases the pins. btnC also releases them.
+
+To use your own terminal, run `la.py serial --no-term ...` and open the
+USB port at the link rate, not the target's: `picocom -b 4000000
+/dev/ttyUSB1`. Send a break to get back to SUMP mode (picocom: `C-a C-\`), or
+run `la.py serial --exit`. Every `la.py` command starts with a break, so
+`la.py` always works. PulseView does not send a break. Leave bridge mode
+before you use PulseView.
+
+- **Pins:** any header (JA, JB, JC, JXADC) and any two signal pins, given as
+  Pmod pin numbers 1-4 and 7-10. TX idles high and is the only pin driven.
+  Wire TX to the target's RX and RX to its TX, plus ground. While the bridge
+  uses JC, the demo counter is switched off. On JA or JB the analyser still
+  records both lines, so you can capture and decode your own serial traffic.
+  JC and JXADC have pull-ups, so an unconnected RX reads idle. JA and JB have
+  none, to leave the probes unloaded.
+- **Framing:** 8 data bits, parity none/even/odd, 1 or 2 stop bits, 96 baud
+  to 12.5 Mbaud (`CLK_HZ / baud` clocks per bit, rounded). Above about 3.6
+  Mbaud the target can outrun the 4 Mbaud USB link.
+- **Flow control:** none. Host-to-target bytes go through a 2 KB buffer.
+  `la.py` paces pasted text to the target's rate. Other terminals can
+  overflow it on long pastes at low baud rates, and LD7 lights when that
+  happens. Bytes with a parity error are still delivered, and LD7 flashes.
+  Bytes with a framing error are dropped.
+- **Captures while bridged:** a capture armed before entering bridge mode
+  keeps running. Its upload waits until the link is back in SUMP mode.
+
 ## Structure
 
 ```
 constr/   Basys 3 pin and timing constraints
-rtl/      top.sv (board), la_core.sv (UART + responder), sump_cmd.sv (decoder),
-          capture.sv (divider/trigger/ring buffer/readout), sample_ram.sv,
-          uart_rx.sv, uart_tx.sv, sync.sv, headers/sump.vh
+rtl/      top.sv (board, pads), debug_core.sv (host UART, SUMP/bridge mode,
+          serial port), la_core.sv (analyser + responder), sump_cmd.sv
+          (decoder), capture.sv (divider/trigger/ring buffer/readout),
+          sample_ram.sv, ser_tx.sv/ser_rx.sv (configurable target UART),
+          fifo.sv, uart_rx.sv, uart_tx.sv, sync.sv, headers/sump.vh
 sim/      la_tb.sv: drives the UART like a host and checks the results
+          bridge_tb.sv: serial bridge against a model target UART
 scripts/  OSS CAD Suite flow (same layout as RV32-CPU) + Vivado fallback
-host/     la.py: capture to VCD/CSV, info, selftest
+host/     la.py: capture to VCD/CSV, info, selftest, serial bridge terminal
 ```
 
 ## Protocol notes
@@ -118,6 +169,11 @@ Implemented flags: channel-group disable (bits 5:2) and internal test pattern
 Extension: `C3` sets an **edge mask**. Masked channels that are also in it
 must have changed into their trigger level. A reset (`00`) clears it, so
 standard clients are unaffected.
+
+Extension: `B0` attaches the serial port, and `B1` enters bridge mode. The
+field layout of `B0` is in `rtl/headers/sump.vh`. A UART break of 1 ms or
+longer always returns to SUMP mode and drops any half-sent command. A SUMP
+reset leaves the serial port attached.
 
 Limits: one trigger stage; no RLE, demux, noise filter or external clock.
 

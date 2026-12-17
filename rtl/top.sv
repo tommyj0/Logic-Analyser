@@ -1,29 +1,35 @@
 `timescale 1ns / 1ps
 //////////////////////////////////////////////////////////////////////////////////
 // MODULE: top
-// Basys 3 logic analyser.
+// Basys 3 debug machine: logic analyser plus a USB-to-serial bridge.
 //
 //   probes  : JA[7:0] -> channels 0-7, JB[7:0] -> channels 8-15
-//   host    : USB-UART on the micro-USB port (FT2232 channel B), SUMP protocol
-//   demo    : JC[7:0] outputs a counter (12.5 MHz on JC0 ... 97.7 kHz on JC7);
-//             jumper JC to JA/JB to see something without external hardware
-//   btnC    : reset
+//   host    : USB-UART on the micro-USB port (FT2232 channel B), SUMP protocol,
+//             switchable to a transparent serial bridge (see debug_core.sv)
+//   serial  : TX/RX on any two pins of JA, JB, JC or JXADC, chosen by command;
+//             released (high-Z) until the host attaches it
+//   demo    : JC[7:0] outputs a counter (12.5 MHz on JC0 ... 97.7 kHz on JC7)
+//             unless the serial port is attached to JC
+//   btnC    : reset (also returns to SUMP mode and releases the serial port)
 //   LEDs    : 0 armed, 1 triggered, 2 uploading, 3 host activity,
+//             4 serial attached, 5 bridge mode, 6 serial activity, 7 serial error,
 //             15:8 live level of channels 7:0
 //////////////////////////////////////////////////////////////////////////////////
 
 module top #(
-    parameter ADDR_W = 16,              // 65536 x 16 channels, or 131072 x 8 packed
-    parameter CLK_HZ = 100_000_000,
-    parameter BAUD   = 4_000_000
+    parameter ADDR_W     = 16,          // 65536 x 16 channels, or 131072 x 8 packed
+    parameter CLK_HZ     = 100_000_000,
+    parameter BAUD       = 4_000_000,
+    parameter BREAK_CLKS = CLK_HZ / 1000
 )(
     input  logic        clk,
     input  logic        rst_btn_i,
     input  logic        uart_rx_i,
     output logic        uart_tx_o,
-    input  logic [7:0]  ja_i,
-    input  logic [7:0]  jb_i,
-    output logic [7:0]  jc_o,
+    inout  wire  [7:0]  ja,
+    inout  wire  [7:0]  jb,
+    inout  wire  [7:0]  jc,
+    inout  wire  [7:0]  jxadc,
     output logic [15:0] led_o
 );
 
@@ -45,58 +51,83 @@ always_ff @(posedge clk) begin
 end
 
 //------------------------------------------------------------------------------
-// input synchronisers
+// pads and input synchronisers
 //------------------------------------------------------------------------------
-logic [CHANNELS-1:0] probes;
-logic                uart_rx;
+logic [31:0] pads, pad_o, pad_oe, pad_out, pad_out_oe;
+logic        uart_rx;
 
-sync #(.WIDTH(CHANNELS)) probe_sync (.clk(clk), .d_i({jb_i, ja_i}), .q_o(probes));
+sync #(.WIDTH(32)) pad_sync (.clk(clk), .d_i({jxadc, jc, jb, ja}), .q_o(pads));
 sync #(.WIDTH(1), .INIT(1'b1)) rx_sync (.clk(clk), .d_i(uart_rx_i), .q_o(uart_rx));
 
-//------------------------------------------------------------------------------
-// analyser
-//------------------------------------------------------------------------------
-logic armed, triggered, sending, rx_strobe;
+for (genvar i = 0; i < 8; i++) begin : g_pad
+    assign ja[i]    = pad_out_oe[i]      ? pad_out[i]      : 1'bz;
+    assign jb[i]    = pad_out_oe[8 + i]  ? pad_out[8 + i]  : 1'bz;
+    assign jc[i]    = pad_out_oe[16 + i] ? pad_out[16 + i] : 1'bz;
+    assign jxadc[i] = pad_out_oe[24 + i] ? pad_out[24 + i] : 1'bz;
+end
 
-la_core #(
+//------------------------------------------------------------------------------
+// analyser + serial bridge
+//------------------------------------------------------------------------------
+logic       armed, triggered, sending, rx_strobe;
+logic       ser_attached, bridge, ser_act, ser_err;
+logic [1:0] ser_header;
+
+debug_core #(
     .CHANNELS(CHANNELS),
     .ADDR_W(ADDR_W),
     .CLK_HZ(CLK_HZ),
-    .BAUD(BAUD)
+    .BAUD(BAUD),
+    .BREAK_CLKS(BREAK_CLKS)
 ) core (
     .clk(clk),
     .rst(rst_q),
-    .probes_i(probes),
-    .uart_rx_i(uart_rx),
-    .uart_tx_o(uart_tx_o),
+    .host_rx_i(uart_rx),
+    .host_tx_o(uart_tx_o),
+    .pads_i(pads),
+    .pad_o(pad_o),
+    .pad_oe_o(pad_oe),
     .armed_o(armed),
     .triggered_o(triggered),
     .sending_o(sending),
-    .rx_strobe_o(rx_strobe)
+    .host_rx_strobe_o(rx_strobe),
+    .ser_attached_o(ser_attached),
+    .ser_header_o(ser_header),
+    .bridge_o(bridge),
+    .ser_activity_o(ser_act),
+    .ser_error_o(ser_err)
 );
 
 //------------------------------------------------------------------------------
-// demo signal on JC
+// demo signal on JC, released while the serial port uses JC
 //------------------------------------------------------------------------------
 logic [9:0] demo_q = '0;
+logic       demo_en;
+
+assign demo_en = !(ser_attached && ser_header == 2'd2);
 
 always_ff @(posedge clk) begin
-    demo_q <= demo_q + 1'b1;
-    jc_o   <= demo_q[9:2];
+    demo_q     <= demo_q + 1'b1;
+    pad_out    <= pad_o;
+    pad_out_oe <= pad_oe;
+    if (demo_en) begin
+        pad_out[23:16]    <= demo_q[9:2];
+        pad_out_oe[23:16] <= '1;
+    end
 end
 
 //------------------------------------------------------------------------------
-// status LEDs (host activity stretched to ~80 ms so it is visible)
+// status LEDs (activity stretched to ~80 ms so it is visible)
 //------------------------------------------------------------------------------
-logic [22:0] act_q = '0;
+logic [22:0] act_q = '0, ser_act_q = '0, ser_err_q = '0;
 
 always_ff @(posedge clk) begin
-    if (rx_strobe)
-        act_q <= '1;
-    else if (act_q != '0)
-        act_q <= act_q - 1'b1;
+    act_q     <= rx_strobe ? '1 : act_q     - (act_q     != '0 ? 23'd1 : 23'd0);
+    ser_act_q <= ser_act   ? '1 : ser_act_q - (ser_act_q != '0 ? 23'd1 : 23'd0);
+    ser_err_q <= ser_err   ? '1 : ser_err_q - (ser_err_q != '0 ? 23'd1 : 23'd0);
 end
 
-assign led_o = {probes[7:0], 4'b0000, (act_q != '0), sending, triggered, armed};
+assign led_o = {pads[7:0], (ser_err_q != '0), (ser_act_q != '0), bridge, ser_attached,
+                (act_q != '0), sending, triggered, armed};
 
 endmodule

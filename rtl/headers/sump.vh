@@ -27,6 +27,19 @@
 `define SUMP_TRIG_CONFIG    8'hC2
 `define SUMP_TRIG_EDGE      8'hC3   // extension: channels in this mask are edge triggered
 
+// serial bridge extension (see debug_core.sv); a UART break always returns to SUMP mode
+`define SUMP_SERIAL_CFG     8'hB0   // attach/configure the target serial port (fields below)
+`define SUMP_SERIAL_ENTER   8'hB1   // data ignored: switch the host link to bridge mode
+
+// SUMP_SERIAL_CFG fields
+`define SER_CPB_LSB         0       // [19:0]  clocks per bit (CLK_HZ / baud), min 8
+`define SER_HDR_LSB         20      // [21:20] header: 0 JA, 1 JB, 2 JC, 3 JXADC
+`define SER_TX_LSB          22      // [24:22] TX pin index in the header (0-3 pins 1-4, 4-7 pins 7-10)
+`define SER_RX_LSB          25      // [27:25] RX pin index
+`define SER_PAR_LSB         28      // [29:28] parity: 0 none, 1 even, 2 odd
+`define SER_STOP2           30      // two stop bits
+`define SER_ENABLE          31      // 1 attaches the port (drives TX), 0 releases the pins
+
 // flag register bits
 `define SUMP_FLAG_GRP_DIS_LSB   2   // [5:2] disable channel group 0..3
 `define SUMP_FLAG_INT_TEST      11  // internal test pattern instead of probes

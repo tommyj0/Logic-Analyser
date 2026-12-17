@@ -1,8 +1,9 @@
 `timescale 1ns / 1ps
 //////////////////////////////////////////////////////////////////////////////////
 // la_core
-// Logic analyser: UART <-> SUMP command decoder, capture engine, and the
-// ID / metadata responder.  Board independent.
+// Logic analyser: SUMP command decoder, capture engine, and the ID / metadata
+// responder, on a byte stream (debug_core owns the host UART).  Board
+// independent.  The serial-bridge commands are decoded here and passed out.
 //////////////////////////////////////////////////////////////////////////////////
 
 `include "sump.vh"
@@ -10,43 +11,40 @@
 module la_core #(
     parameter CHANNELS = 16,
     parameter ADDR_W   = 16,
-    parameter CLK_HZ   = 100_000_000,
-    parameter BAUD     = 4_000_000
+    parameter CLK_HZ   = 100_000_000
 )(
     input  logic                clk,
     input  logic                rst,
     input  logic [CHANNELS-1:0] probes_i,     // synchronised
-    input  logic                uart_rx_i,    // synchronised
-    output logic                uart_tx_o,
+
+    // host byte stream
+    input  logic [7:0]          rx_data_i,
+    input  logic                rx_valid_i,
+    input  logic                resync_i,
+    output logic [7:0]          tx_data_o,
+    output logic                tx_valid_o,
+    input  logic                tx_ready_i,
+
+    // serial bridge commands
+    output logic [31:0]         serial_cfg_o,
+    output logic                serial_cfg_we_o,
+    output logic                serial_enter_o,
 
     output logic                armed_o,
     output logic                triggered_o,
-    output logic                sending_o,
-    output logic                rx_strobe_o
+    output logic                sending_o
 );
 
-localparam CLKS_PER_BIT = (CLK_HZ + BAUD / 2) / BAUD;
 localparam MEM_BYTES    = (CHANNELS / 8) << ADDR_W;
 
-//------------------------------------------------------------------------------
-// UART
-//------------------------------------------------------------------------------
-logic [7:0] rx_data;
-logic       rx_valid;
-logic [7:0] tx_data;
-logic       tx_valid, tx_ready;
+logic [7:0] rx_data, tx_data;
+logic       rx_valid, tx_valid, tx_ready;
 
-uart_rx #(.CLKS_PER_BIT(CLKS_PER_BIT)) rx (
-    .clk(clk), .rst(rst), .rx_i(uart_rx_i),
-    .data_o(rx_data), .valid_o(rx_valid)
-);
-
-uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) tx (
-    .clk(clk), .rst(rst), .data_i(tx_data), .valid_i(tx_valid),
-    .ready_o(tx_ready), .tx_o(uart_tx_o)
-);
-
-assign rx_strobe_o = rx_valid;
+assign rx_data    = rx_data_i;
+assign rx_valid   = rx_valid_i;
+assign tx_data_o  = tx_data;
+assign tx_valid_o = tx_valid;
+assign tx_ready   = tx_ready_i;
 
 //------------------------------------------------------------------------------
 // command decoder
@@ -61,12 +59,14 @@ logic [31:0]         flags;          // only the group and test-mode bits are im
 
 sump_cmd #(.CHANNELS(CHANNELS), .ADDR_W(ADDR_W)) cmd (
     .clk(clk), .rst(rst),
-    .rx_data_i(rx_data), .rx_valid_i(rx_valid),
+    .rx_data_i(rx_data), .rx_valid_i(rx_valid), .resync_i(resync_i),
     .reset_o(cmd_reset), .run_o(cmd_run), .id_o(cmd_id), .meta_o(cmd_meta),
     .divider_o(divider),
     .read_count_o(read_count), .delay_count_o(delay_count),
     .trig_mask_o(trig_mask), .trig_value_o(trig_value), .trig_edge_o(trig_edge),
-    .flags_o(flags)
+    .flags_o(flags),
+    .serial_cfg_o(serial_cfg_o), .serial_cfg_we_o(serial_cfg_we_o),
+    .serial_enter_o(serial_enter_o)
 );
 
 //------------------------------------------------------------------------------
