@@ -13,7 +13,8 @@ Examples:
 
 Captures use channels 0-7 by default.  With 8 channels the FPGA packs two
 samples per RAM word, so up to 131072 samples fit; --channels 16 records all
-16 channels with up to 65536 samples.
+16 channels with up to 65536 samples.  (Those are the default build's
+figures; the CHANNELS and ADDR_W parameters in rtl/top.sv change them.)
 
 Trigger terms are CHANNEL=COND, comma separated, where COND is 0, 1,
 r (rising) or f (falling).  All terms must hold; edge terms fire when at
@@ -310,15 +311,20 @@ def open_port(args):
     return serial.Serial(args.port, args.baud, timeout=0.1)
 
 
-def cmd_info(la, args):
+def info(la, log=print):
     la.reset()
     ident = la.identify()
-    print(f"id:       {ident!r}")
+    log(f"id:       {ident!r}")
     meta = la.metadata()
     names = {0x01: "name", 0x02: "version", 0x21: "memory_bytes",
              0x23: "max_rate_hz", 0x40: "channels", 0x41: "protocol"}
     for key, val in meta.items():
-        print(f"{names.get(key, hex(key)) + ':':<14}{val}")
+        log(f"{names.get(key, hex(key)) + ':':<14}{val}")
+    return ident, meta
+
+
+def cmd_info(la, args):
+    info(la)
 
 
 def cmd_capture(la, args):
@@ -339,24 +345,33 @@ def cmd_capture(la, args):
           + (f" (trigger at sample {trig})" if trig is not None else ""), file=sys.stderr)
 
 
-def cmd_selftest(la, args):
+def selftest(la, log=print):
+    """Capture the internal counter in each mode and check it; True if all pass."""
     la.metadata()
     ok = True
-    for groups, mask in (([0, 1], 0xFFFF), ([0], 0xFF)):
+    ngroups = la.channels // 8
+    modes = [(list(range(ngroups)), (1 << la.channels) - 1)]
+    if ngroups > 1:
+        modes.append(([0], 0xFF))
+    for groups, mask in modes:
         for divider in (0, 1, 9, 99):
             rate = CLK_HZ / (divider + 1)
-            # 8 channels: use more than 64K samples so the packed depth is tested
-            n = 4096 if len(groups) > 1 else 131072
+            # 8 channels: ask for the whole buffer so the packed depth is tested
+            n = 4096 if len(groups) > 1 else la.mem_bytes
             samples, _, _ = la.capture(rate, n, 0, (0, 0, 0), test_mode=True,
                                        groups=groups)
             step = divider + 1
             bad = [k for k in range(1, len(samples))
                    if (samples[k] - samples[k - 1]) & mask != step & mask]
             status = "ok" if not bad else f"FAIL ({len(bad)} bad, first at {bad[0]})"
-            print(f"{8 * len(groups):2d} ch, rate {rate / 1e6:8.3f} MHz: "
-                  f"{len(samples)} samples {status}")
+            log(f"{8 * len(groups):2d} ch, rate {rate / 1e6:8.3f} MHz: "
+                f"{len(samples)} samples {status}")
             ok &= not bad
-    sys.exit(0 if ok else 1)
+    return ok
+
+
+def cmd_selftest(la, args):
+    sys.exit(0 if selftest(la) else 1)
 
 
 def run_terminal(port, baud, frame_bits):
@@ -469,9 +484,9 @@ def main():
     cap.add_argument("-n", "--samples", type=int, default=16384)
     cap.add_argument("-t", "--trigger", default="", help="e.g. 0=r,3=1")
     cap.add_argument("--pre", type=int, default=10, help="pre-trigger percentage")
-    cap.add_argument("--channels", type=int, choices=(8, 16), default=8,
-                     help="record channels 0-7 (default, up to 131072 samples) "
-                          "or all 16 (up to 65536)")
+    cap.add_argument("--channels", type=int, choices=(8, 16, 24, 32), default=8,
+                     help="record channels 0-7 (default, up to 131072 samples), "
+                          "0-15 (up to 65536), or 24/32 on a build with that many")
     cap.add_argument("--test-pattern", action="store_true",
                      help="sample the internal counter instead of the probes")
     cap.add_argument("--timeout", type=float, default=None,

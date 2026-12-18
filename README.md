@@ -184,5 +184,16 @@ metadata reports 128 KiB of sample memory, so sigrok works out the right
 limit for either case. `host/la.py` records channels 0-7 by default; pass
 `--channels 16` for all 16.
 
-Change `ADDR_W` or `BAUD` in `rtl/top.sv`, and pass `--baud` to the host
-tool to match.
+Build parameters live at the top of `rtl/top.sv`:
+
+| Parameter   | Default | Meaning                                                    |
+|-------------|---------|------------------------------------------------------------|
+| `CHANNELS`  | 16      | 8, 16, 24 or 32 channels: JA, then JB, JC, JXADC           |
+| `ADDR_W`    | 16      | buffer depth is 2^ADDR_W samples (twice that when one 8-channel group of a 16-channel build is used) |
+| `BAUD`      | 4000000 | host link rate; pass `--baud` to `la.py` to match          |
+| `FIFO_AW`   | 11      | serial bridge buffers, 2^FIFO_AW bytes each way            |
+
+The sample buffer needs `CHANNELS * 2^ADDR_W` bits of block RAM, and the
+XC7A35T has 50 36 Kb tiles, so 16 × 64K is about the limit (8 × 128K and
+32 × 32K fit too). With 24 or 32 channels the JC demo counter is recorded
+on channels 16-23.

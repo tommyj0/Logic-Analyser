@@ -3,7 +3,8 @@
 // MODULE: top
 // Basys 3 debug machine: logic analyser plus a USB-to-serial bridge.
 //
-//   probes  : JA[7:0] -> channels 0-7, JB[7:0] -> channels 8-15
+//   probes  : JA[7:0] -> channels 0-7, JB[7:0] -> channels 8-15 (CHANNELS = 16);
+//             CHANNELS = 24 or 32 adds JC and JXADC as channels 16-31
 //   host    : USB-UART on the micro-USB port (FT2232 channel B), SUMP protocol,
 //             switchable to a transparent serial bridge (see debug_core.sv)
 //   serial  : TX/RX on any two pins of JA, JB, JC or JXADC, chosen by command;
@@ -17,10 +18,12 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 module top #(
-    parameter ADDR_W     = 16,          // 65536 x 16 channels, or 131072 x 8 packed
+    parameter CHANNELS   = 16,          // 8, 16, 24 or 32 (JA, JB, JC, JXADC in order)
+    parameter ADDR_W     = 16,          // 2**ADDR_W samples (x2 for 8 ch of a 16-ch build)
     parameter CLK_HZ     = 100_000_000,
-    parameter BAUD       = 4_000_000,
-    parameter BREAK_CLKS = CLK_HZ / 1000
+    parameter BAUD       = 4_000_000,   // host link; CLK_HZ / BAUD clocks per bit
+    parameter BREAK_CLKS = CLK_HZ / 1000,
+    parameter FIFO_AW    = 11           // serial bridge buffers: 2**FIFO_AW bytes each way
 )(
     input  logic        clk,
     input  logic        rst_btn_i,
@@ -32,8 +35,6 @@ module top #(
     inout  wire  [7:0]  jxadc,
     output logic [15:0] led_o
 );
-
-localparam CHANNELS = 16;
 
 //------------------------------------------------------------------------------
 // reset: power-on plus button
@@ -78,7 +79,8 @@ debug_core #(
     .ADDR_W(ADDR_W),
     .CLK_HZ(CLK_HZ),
     .BAUD(BAUD),
-    .BREAK_CLKS(BREAK_CLKS)
+    .BREAK_CLKS(BREAK_CLKS),
+    .FIFO_AW(FIFO_AW)
 ) core (
     .clk(clk),
     .rst(rst_q),
