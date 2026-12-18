@@ -9,7 +9,9 @@
 //          sends come back to the host; the link is a transparent pipe.
 //
 // SUMP_SERIAL_CFG (0xB0) attaches the target port to a header and sets its
-// baud rate and framing; SUMP_SERIAL_ENTER (0xB1) switches to BRIDGE mode.  A
+// baud rate and framing; SUMP_SERIAL_ENTER (0xB1) switches to BRIDGE mode.
+// SUMP_BAUD_MEASURE (0xB2) / SUMP_BAUD_READ (0xB3) measure a pad's bit time
+// for auto-baud (see baud_meter.sv).  A
 // UART break from the host (line low for BREAK_CLKS) always returns to SUMP
 // mode and drops any half-received SUMP command.  A SUMP reset does not touch
 // the serial port, so a SUMP client can connect while a target stays attached.
@@ -100,6 +102,9 @@ logic [7:0]  la_tx_data;
 logic        la_tx_valid;
 logic [31:0] ser_cfg;
 logic        ser_cfg_we, ser_enter;
+logic        baud_start;
+logic [4:0]  baud_pad;
+logic [31:0] baud_word;
 
 la_core #(.CHANNELS(CHANNELS), .ADDR_W(ADDR_W), .CLK_HZ(CLK_HZ)) la (
     .clk(clk), .rst(rst),
@@ -107,6 +112,7 @@ la_core #(.CHANNELS(CHANNELS), .ADDR_W(ADDR_W), .CLK_HZ(CLK_HZ)) la (
     .rx_data_i(host_rx_data), .rx_valid_i(host_rx_valid && !bridge_q), .resync_i(brk),
     .tx_data_o(la_tx_data), .tx_valid_o(la_tx_valid), .tx_ready_i(host_tx_ready && !bridge_q),
     .serial_cfg_o(ser_cfg), .serial_cfg_we_o(ser_cfg_we), .serial_enter_o(ser_enter),
+    .baud_start_o(baud_start), .baud_pad_o(baud_pad), .baud_word_i(baud_word),
     .armed_o(armed_o), .triggered_o(triggered_o), .sending_o(sending_o)
 );
 
@@ -188,6 +194,29 @@ fifo #(.AW(FIFO_AW)) t2h (
 
 assign ser_activity_o = tgt_rx_valid || (h2t_valid && h2t_ready);
 assign ser_error_o    = tgt_rx_err || h2t_ovf || t2h_ovf;
+
+//------------------------------------------------------------------------------
+// auto-baud: shortest edge gap on a chosen pad (works attached or not)
+//------------------------------------------------------------------------------
+logic [4:0]  meas_pad_q;
+logic        meas_start_q;
+logic [19:0] meas_min;
+logic [11:0] meas_edges;
+
+always_ff @(posedge clk) begin
+    meas_start_q <= baud_start;      // clear the meter once the new pad is selected
+    if (rst)
+        meas_pad_q <= '0;
+    else if (baud_start)
+        meas_pad_q <= baud_pad;
+end
+
+baud_meter #(.W(20), .EDGE_W(12)) baud (
+    .clk(clk), .rst(rst), .start_i(meas_start_q), .line_i(pads_i[meas_pad_q]),
+    .min_o(meas_min), .edges_o(meas_edges)
+);
+
+assign baud_word = {meas_edges, meas_min};
 
 //------------------------------------------------------------------------------
 // host transmit mux and pad drivers

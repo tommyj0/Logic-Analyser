@@ -100,7 +100,8 @@ One screen for the whole loop, with three tabs (F1-F3):
   work). Pause returns the link to SUMP mode with the port still attached,
   and Detach releases the pins. A capture while the bridge is live pauses
   it, captures, and resumes it. The board buffers what the target sends in
-  the meantime.
+  the meantime. **Detect baud** measures the target's rate on the RX pin (as
+`la.py serial -b auto` does) and sets the Baud field.
 
 Settings are kept in `.la-tui.json` (not tracked).
 
@@ -141,6 +142,15 @@ port to a header and switches the link to a transparent pipe:
 ./host/la.py serial --header jxadc --tx 1 --rx 7 -b 9600 --parity E --stopbits 2
 ```
 
+Don't know the target's rate? `la.py serial -b auto` listens on the RX pin
+first (2 s by default, `--detect-time`) and picks the rate for you, and
+`la.py baud --header jc --rx 3` only measures it. The board times the
+shortest gap between two edges on the pin, which is one bit as soon as the
+traffic has a lone 0 or 1 bit, and the host snaps the result to the nearest
+standard rate within 4%. Traffic with no single-bit pulse (rare, but 0x00 /
+0xFF only would do it) reads as a multiple of the bit time, so send some
+`U` (0x55) if the guess looks wrong.
+
 Press **Ctrl-]** to leave. That sends a UART break, which puts the board back
 in SUMP mode. The port stays attached, and up to 2 KB of target output is
 buffered while you capture. Run `la.py serial` again to see it. `la.py
@@ -179,6 +189,7 @@ rtl/      top.sv (board, pads), debug_core.sv (host UART, SUMP/bridge mode,
           serial port), la_core.sv (analyser + responder), sump_cmd.sv
           (decoder), capture.sv (divider/trigger/ring buffer/readout),
           sample_ram.sv, ser_tx.sv/ser_rx.sv (configurable target UART),
+          baud_meter.sv (auto-baud),
           fifo.sv, uart_rx.sv, uart_tx.sv, sync.sv, headers/sump.vh
 sim/      la_tb.sv: drives the UART like a host and checks the results
           bridge_tb.sv: serial bridge against a model target UART
@@ -201,6 +212,12 @@ Implemented flags: channel-group disable (bits 5:2) and internal test pattern
 Extension: `C3` sets an **edge mask**. Masked channels that are also in it
 must have changed into their trigger level. A reset (`00`) clears it, so
 standard clients are unaffected.
+
+Extension: `B2` starts auto-baud on one header pin (header and RX fields as
+in `B0`), and `B3` replies with 4 bytes, LSB first: the shortest time
+between two edges in clocks (bits 19:0, all ones if fewer than two edges)
+and the number of edges seen (bits 31:20). Both work with or without an
+attached port.
 
 Extension: `B0` attaches the serial port, and `B1` enters bridge mode. The
 field layout of `B0` is in `rtl/headers/sump.vh`. A UART break of 1 ms or

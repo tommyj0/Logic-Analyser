@@ -10,6 +10,8 @@ Examples:
     ./host/la.py serial -b 115200                  # terminal on JC pin 2 (TX) / pin 3 (RX)
     ./host/la.py serial --header jxadc --tx 1 --rx 7 -b 9600 --parity E
     ./host/la.py serial --detach                   # release the header pins
+    ./host/la.py serial -b auto                    # measure the target's baud first
+    ./host/la.py baud --header jc --rx 3           # just measure it
 
 Captures use channels 0-7 by default.  With 8 channels the FPGA packs two
 samples per RAM word, so up to 131072 samples fit; --channels 16 records all
@@ -42,6 +44,7 @@ DIVIDER, READ_DELAY, FLAGS = 0x80, 0x81, 0x82
 READ_COUNT, DELAY_COUNT = 0x83, 0x84
 TRIG_MASK, TRIG_VALUE, TRIG_CONFIG, TRIG_EDGE = 0xC0, 0xC1, 0xC2, 0xC3
 SERIAL_CFG, SERIAL_ENTER = 0xB0, 0xB1
+BAUD_MEASURE, BAUD_READ = 0xB2, 0xB3
 FLAG_INT_TEST = 1 << 11
 TRIG_START = 1 << 27
 
@@ -109,6 +112,18 @@ def serial_cfg_word(baud, header="jc", tx=2, rx=3, parity="N", stopbits=1, enabl
             | (stopbits == 2) << 30 | int(enable) << 31)
 
 
+STANDARD_BAUDS = (300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 31250,
+                  38400, 57600, 74880, 115200, 128000, 230400, 250000, 256000,
+                  460800, 500000, 576000, 921600, 1000000, 1500000, 2000000,
+                  3000000, 4000000)
+
+
+def snap_baud(raw, tolerance=0.04):
+    """Nearest standard rate if within tolerance, else the raw rate rounded."""
+    best = min(STANDARD_BAUDS, key=lambda b: abs(b / raw - 1))
+    return best if abs(best / raw - 1) <= tolerance else round(raw)
+
+
 def parse_metadata(data):
     """Return a dict from a metadata byte string (stops at key 0x00)."""
     meta, i = {}, 0
@@ -172,6 +187,49 @@ class Analyser:
         if enter:
             self.port.write(long_cmd(SERIAL_ENTER, 0))
         self.port.flush()
+
+    def baud_start(self, header, rx):
+        """Start (or restart) auto-baud on a header pin; the pin is only read."""
+        if header.lower() not in HEADERS:
+            raise ValueError(f"unknown header '{header}' (use {', '.join(HEADERS)})")
+        word = HEADERS[header.lower()] << 20 | pmod_pin_index(rx) << 25
+        self.port.write(long_cmd(BAUD_MEASURE, word))
+        self.port.flush()
+
+    def baud_read(self):
+        """(shortest edge gap in clocks or None, edges seen) since baud_start."""
+        self.port.write(long_cmd(BAUD_READ, 0))
+        self.port.flush()
+        data = self.read_exact(4, timeout=1.0)
+        if len(data) != 4:
+            raise IOError("no auto-baud reply (is the bitstream older than auto-baud?)")
+        word = struct.unpack("<I", data)[0]
+        clocks = word & 0xFFFFF
+        return (None if clocks == 0xFFFFF else clocks), word >> 20
+
+    def measure_baud(self, header, rx, seconds=2.0, enough_edges=200):
+        """Watch a pin for up to `seconds` (less once enough edges were seen).
+
+        Returns a dict with clocks, edges, raw and baud (snapped to a standard
+        rate), or None if the line had fewer than two edges.  The shortest gap
+        is one bit only if the traffic has a lone 0 or 1 bit, so the result
+        can be a multiple of the true rate's bit time on odd traffic: send
+        some 'U' (0x55) if in doubt.
+        """
+        self.baud_start(header, rx)
+        end = time.monotonic() + seconds
+        clocks, edges = None, 0
+        while True:
+            time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+            if self.cancel is not None and self.cancel.is_set():
+                raise Cancelled()
+            clocks, edges = self.baud_read()
+            if time.monotonic() >= end or edges >= enough_edges:
+                break
+        if clocks is None:
+            return None
+        raw = CLK_HZ / clocks
+        return {"clocks": clocks, "edges": edges, "raw": raw, "baud": snap_baud(raw)}
 
     def reset(self):
         self.port.write(bytes([RESET] * 5))
@@ -449,6 +507,15 @@ def cmd_serial(la, args):
     if args.exit:
         print("back in SUMP mode (serial port still attached)", file=sys.stderr)
         return
+    if args.baud_target == "auto":
+        print(f"measuring the baud rate on {args.header.upper()} pin {args.rx}...",
+              file=sys.stderr)
+        m = la.measure_baud(args.header, args.rx, args.detect_time)
+        if m is None:
+            sys.exit("no traffic on the RX pin; give the baud rate with -b")
+        print(f"measured {m['raw']:.0f} baud ({m['edges']} edges) -> using {m['baud']}",
+              file=sys.stderr)
+        args.baud_target = m["baud"]
     word = serial_cfg_word(args.baud_target, args.header, args.tx, args.rx,
                            args.parity, args.stopbits)
     actual = CLK_HZ / (word & 0xFFFFF)
@@ -473,6 +540,18 @@ def cmd_serial(la, args):
     finally:
         la.resync()
     print("\r\nback in SUMP mode (serial port still attached)", file=sys.stderr)
+
+
+def cmd_baud(la, args):
+    m = la.measure_baud(args.header, args.rx, args.time)
+    if m is None:
+        sys.exit(f"no edges on {args.header.upper()} pin {args.rx} in {args.time:g} s")
+    print(f"{m['baud']} baud (measured {m['raw']:.0f}: shortest bit {m['clocks']} clocks, "
+          f"{m['edges']} edges)")
+
+
+def baud_arg(text):
+    return "auto" if text.lower() == "auto" else int(text)
 
 
 def main():
@@ -500,8 +579,11 @@ def main():
                      help="give up if no trigger within this many seconds")
 
     ser = sub.add_parser("serial", help="USB-to-serial bridge on a Pmod header")
-    ser.add_argument("-b", "--baud-target", type=int, default=115200, metavar="BAUD",
-                     help="target baud rate (default 115200)")
+    ser.add_argument("-b", "--baud-target", type=baud_arg, default=115200, metavar="BAUD",
+                     help="target baud rate (default 115200), or 'auto' to measure it "
+                          "on the RX pin first")
+    ser.add_argument("--detect-time", type=float, default=2.0, metavar="S",
+                     help="how long -b auto listens (default 2 s)")
     ser.add_argument("--header", default="jc", type=str.lower, choices=sorted(HEADERS),
                      help="Pmod header (default jc; ja/jb share pins with the analyser)")
     ser.add_argument("--tx", type=int, default=2, help="Pmod pin driven by the board (default 2)")
@@ -516,12 +598,18 @@ def main():
                       help="only return to SUMP mode (the port stays attached)")
     mode.add_argument("--detach", action="store_true", help="release the header pins")
 
+    bd = sub.add_parser("baud", help="measure a target's baud rate on a header pin")
+    bd.add_argument("--header", default="jc", type=str.lower, choices=sorted(HEADERS))
+    bd.add_argument("--rx", type=int, default=3, help="Pmod pin to watch (default 3)")
+    bd.add_argument("-t", "--time", type=float, default=2.0,
+                    help="seconds to listen (default 2; stops early on busy lines)")
+
     args = ap.parse_args()
     with open_port(args) as port:
         la = Analyser(port)
         la.resync()
         {"info": cmd_info, "capture": cmd_capture, "selftest": cmd_selftest,
-         "serial": cmd_serial}[args.cmd](la, args)
+         "serial": cmd_serial, "baud": cmd_baud}[args.cmd](la, args)
 
 
 if __name__ == "__main__":

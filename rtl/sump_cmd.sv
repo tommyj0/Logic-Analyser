@@ -35,7 +35,10 @@ module sump_cmd #(
     // serial bridge extension
     output logic [31:0]         serial_cfg_o,
     output logic                serial_cfg_we_o,
-    output logic                serial_enter_o
+    output logic                serial_enter_o,
+    output logic                baud_start_o,
+    output logic [4:0]          baud_pad_o,     // header * 8 + pin index
+    output logic                baud_read_o
 );
 
 localparam [ADDR_W+1:0] MAX_N = (ADDR_W+2)'(1) << (ADDR_W + 1);   // packed depth
@@ -64,6 +67,8 @@ always_ff @(posedge clk) begin
     meta_o  <= 1'b0;
     serial_cfg_we_o <= 1'b0;
     serial_enter_o  <= 1'b0;
+    baud_start_o    <= 1'b0;
+    baud_read_o     <= 1'b0;
 
     if (rst || resync_i)
         long_q <= 1'b0;
@@ -78,6 +83,7 @@ always_ff @(posedge clk) begin
         trig_edge_o   <= '0;
         flags_o       <= '0;
         serial_cfg_o  <= '0;
+        baud_pad_o    <= '0;
     end else if (rx_valid_i && !resync_i) begin
         if (long_q) begin
             data_q     <= data_next;
@@ -101,6 +107,12 @@ always_ff @(posedge clk) begin
                                        serial_cfg_we_o <= 1'b1;
                     end
                     `SUMP_SERIAL_ENTER: serial_enter_o <= 1'b1;
+                    `SUMP_BAUD_MEASURE: begin
+                                       baud_pad_o   <= {data_next[`SER_HDR_LSB +: 2],
+                                                        data_next[`SER_RX_LSB +: 3]};
+                                       baud_start_o <= 1'b1;
+                    end
+                    `SUMP_BAUD_READ:   baud_read_o <= 1'b1;
                     default: ;         // other stages / trigger config: ignored
                 endcase
             end

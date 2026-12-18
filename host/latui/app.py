@@ -281,7 +281,8 @@ class DebugApp(App):
                     yield CSelect([(str(p), p) for p in PMOD_PINS], value=sr.get("rx", 3),
                                  allow_blank=False, id="s-rx")
                     yield Label("Baud")
-                    yield CSelect([(str(b), b) for b in BAUDS], value=sr.get("baud", 115200),
+                    yield CSelect([(str(b), b) for b in sorted(set(BAUDS) | {sr.get("baud", 115200)})],
+                                  value=sr.get("baud", 115200),
                                  allow_blank=False, id="s-baud")
                     yield Label("Parity")
                     yield CSelect([("none", "N"), ("even", "E"), ("odd", "O")],
@@ -293,10 +294,12 @@ class DebugApp(App):
                     yield Button("Connect", id="ser-connect", variant="success")
                     yield Button("Pause", id="ser-pause")
                     yield Button("Detach", id="ser-detach", variant="error")
+                with Horizontal(classes="buttons"):
+                    yield Button("Detect baud", id="ser-detect",
+                                 tooltip="measure the target's bit time on the RX pin")
+                    yield Button("Clear log", id="ser-clear")
                 yield CCheckbox("Hex view", sr.get("hex", False), id="s-hex")
                 yield CCheckbox("Show what I send", sr.get("echo", True), id="s-echo")
-                with Horizontal(classes="buttons"):
-                    yield Button("Clear", id="ser-clear")
                 yield Static(id="ser-status")
             with Vertical(classes="main"):
                 yield Log(id="ser-log", max_lines=20000)
@@ -791,6 +794,43 @@ class DebugApp(App):
                         severity="warning")
         a = self.board.attached
         self.serial_op("resume" if a == s and not self.board.bridge else "connect", s)
+
+    @on(Button.Pressed, "#ser-detect")
+    def serial_detect(self):
+        s = self.serial_settings()
+        self.rxq.put(("event", f"measuring the baud rate on {s['header'].upper()} "
+                               f"pin {s['rx']}… (send some text from the target)"))
+        self.detect_worker(s["header"], s["rx"])
+
+    @work(thread=True, exclusive=True, group="board", exit_on_error=False)
+    def detect_worker(self, header, rx):
+        event = lambda t: self.rxq.put(("event", t))  # noqa: E731
+        btn = self.query_one("#ser-detect", Button)
+        self.call_from_thread(setattr, btn, "disabled", True)
+        self.cancel_evt = threading.Event()
+        try:
+            with self.board.sump(self.cancel_evt) as an:
+                m = an.measure_baud(header, rx, 3.0)
+            if m is None:
+                event("no traffic on the RX pin: nothing to measure")
+            else:
+                event(f"measured {m['raw']:.0f} baud (bit = {m['clocks']} clocks, "
+                      f"{m['edges']} edges) -> {m['baud']}")
+                self.call_from_thread(self.set_serial_baud, m["baud"])
+        except la.Cancelled:
+            pass
+        except Exception as e:                  # noqa: BLE001
+            event(f"baud detection failed: {e}")
+        finally:
+            self.cancel_evt = None
+            self.call_from_thread(setattr, btn, "disabled", False)
+            self.call_from_thread(self.refresh_status)
+
+    def set_serial_baud(self, baud):
+        sel = self.query_one("#s-baud", Select)
+        if baud not in BAUDS:
+            sel.set_options([(str(b), b) for b in sorted(set(BAUDS) | {baud})])
+        sel.value = baud
 
     @on(Button.Pressed, "#ser-pause")
     def serial_pause(self):

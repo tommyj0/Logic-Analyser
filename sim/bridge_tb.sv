@@ -298,6 +298,31 @@ initial begin
     for (int i = 0; i < 64; i++)
         check(tgtbuf[i] == 8'(i), $sformatf("burst: byte %0d = %h", i, tgtbuf[i]));
 
+    // ---- auto-baud: shortest edge gap on the target's TX (JXADC pin 2) ------
+    send_break();
+    send_long(`SUMP_BAUD_MEASURE, ser_cfg(0, 3, 0, 2, 0, 0, 1'b0));
+    #500;
+    target_send("U"); target_send(8'h3C);
+    wait_quiet(20 * 1350);
+    rxn = 0;
+    send_long(`SUMP_BAUD_READ, 32'h0);
+    wait_quiet(30 * BIT_NS);
+    n = {rxbuf[3], rxbuf[2], rxbuf[1], rxbuf[0]};
+    $display("auto-baud: min gap %0d clocks, %0d edges", n[19:0], n[31:20]);
+    check(rxn == 4, $sformatf("auto-baud: got %0d reply bytes", rxn));
+    check(n[19:0] >= 134 && n[19:0] <= 136, $sformatf("auto-baud: min gap %0d, want 135", n[19:0]));
+    check(n[31:20] >= 10, $sformatf("auto-baud: only %0d edges", n[31:20]));
+    // a quiet pad reports no measurement
+    send_long(`SUMP_BAUD_MEASURE, ser_cfg(0, 0, 0, 5, 0, 0, 1'b0));
+    #5000;
+    rxn = 0;
+    send_long(`SUMP_BAUD_READ, 32'h0);
+    wait_quiet(30 * BIT_NS);
+    n = {rxbuf[3], rxbuf[2], rxbuf[1], rxbuf[0]};
+    check(rxn == 4 && n[19:0] == 20'hFFFFF && n[31:20] == 0,
+          $sformatf("auto-baud: quiet pad gave %h", n));
+    send_long(`SUMP_SERIAL_ENTER, 32'h0);
+
     // ---- enter without an attached port is ignored; detach releases pins ----
     send_break();
     send_long(`SUMP_SERIAL_CFG, 32'h0);

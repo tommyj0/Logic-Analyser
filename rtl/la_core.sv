@@ -29,6 +29,9 @@ module la_core #(
     output logic [31:0]         serial_cfg_o,
     output logic                serial_cfg_we_o,
     output logic                serial_enter_o,
+    output logic                baud_start_o,
+    output logic [4:0]          baud_pad_o,
+    input  logic [31:0]         baud_word_i,  // auto-baud result, sent on SUMP_BAUD_READ
 
     output logic                armed_o,
     output logic                triggered_o,
@@ -49,7 +52,7 @@ assign tx_ready   = tx_ready_i;
 //------------------------------------------------------------------------------
 // command decoder
 //------------------------------------------------------------------------------
-logic                cmd_reset, cmd_run, cmd_id, cmd_meta;
+logic                cmd_reset, cmd_run, cmd_id, cmd_meta, cmd_baud;
 logic [23:0]         divider;
 logic [ADDR_W+1:0]   read_count, delay_count;
 logic [CHANNELS-1:0] trig_mask, trig_value, trig_edge;
@@ -66,7 +69,8 @@ sump_cmd #(.CHANNELS(CHANNELS), .ADDR_W(ADDR_W)) cmd (
     .trig_mask_o(trig_mask), .trig_value_o(trig_value), .trig_edge_o(trig_edge),
     .flags_o(flags),
     .serial_cfg_o(serial_cfg_o), .serial_cfg_we_o(serial_cfg_we_o),
-    .serial_enter_o(serial_enter_o)
+    .serial_enter_o(serial_enter_o),
+    .baud_start_o(baud_start_o), .baud_pad_o(baud_pad_o), .baud_read_o(cmd_baud)
 );
 
 //------------------------------------------------------------------------------
@@ -99,9 +103,10 @@ capture #(.CHANNELS(CHANNELS), .ADDR_W(ADDR_W)) cap (
 );
 
 //------------------------------------------------------------------------------
-// ID / metadata responder (takes priority over sample data at byte boundaries)
+// ID / metadata / auto-baud responder (takes priority over sample data at byte
+// boundaries)
 //------------------------------------------------------------------------------
-localparam [1:0] R_IDLE = 2'd0, R_ID = 2'd1, R_META = 2'd2;
+localparam [1:0] R_IDLE = 2'd0, R_ID = 2'd1, R_META = 2'd2, R_BAUD = 2'd3;
 localparam       ID_LEN   = 4;
 localparam       META_LEN = 31;
 
@@ -109,6 +114,7 @@ logic [1:0] rsp_q;
 logic [4:0] idx_q;
 logic [7:0] id_byte, meta_byte, rsp_byte;
 logic       rsp_last;
+logic [31:0] baud_q;          // result latched when SUMP_BAUD_READ arrives
 
 // "1ALS"
 logic [1:0] id_idx;
@@ -164,8 +170,13 @@ always_comb begin
     endcase
 end
 
-assign rsp_byte = (rsp_q == R_ID) ? id_byte : meta_byte;
-assign rsp_last = (rsp_q == R_ID) ? (idx_q == 5'(ID_LEN - 1)) : (idx_q == 5'(META_LEN - 1));
+always_comb begin
+    case (rsp_q)
+        R_ID:    begin rsp_byte = id_byte;                rsp_last = (idx_q == 5'(ID_LEN - 1));   end
+        R_BAUD:  begin rsp_byte = baud_q[8*idx_q[1:0] +: 8]; rsp_last = (idx_q == 5'd3);          end
+        default: begin rsp_byte = meta_byte;              rsp_last = (idx_q == 5'(META_LEN - 1)); end
+    endcase
+end
 
 always_ff @(posedge clk) begin
     if (rst) begin
@@ -177,6 +188,10 @@ always_ff @(posedge clk) begin
             rsp_q <= R_ID;
         else if (cmd_meta)
             rsp_q <= R_META;
+        else if (cmd_baud) begin
+            rsp_q  <= R_BAUD;
+            baud_q <= baud_word_i;
+        end
     end else if (tx_ready) begin
         idx_q <= idx_q + 1'b1;
         if (rsp_last)

@@ -30,6 +30,10 @@
 // serial bridge extension (see debug_core.sv); a UART break always returns to SUMP mode
 `define SUMP_SERIAL_CFG     8'hB0   // attach/configure the target serial port (fields below)
 `define SUMP_SERIAL_ENTER   8'hB1   // data ignored: switch the host link to bridge mode
+`define SUMP_BAUD_MEASURE   8'hB2   // start auto-baud on the pad in SER_HDR/SER_RX (other bits ignored)
+`define SUMP_BAUD_READ      8'hB3   // data ignored: replies 4 bytes, LSB first:
+                                    //   [19:0] shortest edge gap in clocks (all ones: none yet)
+                                    //   [31:20] edges seen (saturates at 4095)
 
 // SUMP_SERIAL_CFG fields
 `define SER_CPB_LSB         0       // [19:0]  clocks per bit (CLK_HZ / baud), min 8

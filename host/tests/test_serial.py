@@ -62,5 +62,19 @@ class SerialCfgTest(unittest.TestCase):
             la.serial_cfg_word(50)               # divisor needs more than 20 bits
 
 
+
+class AutoBaudTest(unittest.TestCase):
+    def test_opcodes_match_rtl(self):
+        d = header_defines()
+        self.assertEqual(la.BAUD_MEASURE, d["SUMP_BAUD_MEASURE"])
+        self.assertEqual(la.BAUD_READ, d["SUMP_BAUD_READ"])
+
+    def test_snap(self):
+        self.assertEqual(la.snap_baud(la.CLK_HZ / 868), 115200)
+        self.assertEqual(la.snap_baud(la.CLK_HZ / 10417), 9600)
+        self.assertEqual(la.snap_baud(9400), 9600)          # 2% slow target
+        self.assertEqual(la.snap_baud(100_000), 100_000)    # not a standard rate
+
+
 if __name__ == "__main__":
     unittest.main()
