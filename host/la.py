@@ -133,18 +133,25 @@ def parse_metadata(data):
     return meta
 
 
+class Cancelled(Exception):
+    """Raised by Analyser.read_exact when Analyser.cancel is set."""
+
+
 class Analyser:
     def __init__(self, port):
         self.port = port
         self.channels = 16
         self.mem_bytes = 2 * 65536
         self.max_rate = CLK_HZ
+        self.cancel = None          # optional threading.Event that aborts a wait
 
     def read_exact(self, n, timeout=None):
         """Read n bytes; timeout None waits forever (e.g. for a trigger)."""
         buf = bytearray()
         start = time.monotonic()
         while len(buf) < n:
+            if self.cancel is not None and self.cancel.is_set():
+                raise Cancelled()
             chunk = self.port.read(n - len(buf))
             if chunk:
                 buf += chunk

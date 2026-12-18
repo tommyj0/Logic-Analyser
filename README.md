@@ -73,6 +73,37 @@ A fast-toggling input on LD8-LD15 shows as a dim glow.
 ./scripts/program.sh            # configure the Basys 3 over JTAG
 ```
 
+### Terminal UI
+
+```sh
+pip install -r host/requirements.txt   # pyserial and textual
+./host/tui.py                          # or: ./host/tui.py --port /dev/ttyUSB1
+```
+
+One screen for the whole loop, with three tabs (F1-F3):
+
+- **Build:** set `CHANNELS`, `ADDR_W` (buffer depth), the host link `BAUD`
+  and the bridge `FIFO_AW`. It shows the buffer size, a block-RAM estimate
+  and the link's baud error as you change them. **Save to top.sv** rewrites
+  those parameter defaults in `rtl/top.sv`, so every flow picks them up.
+  Lint, both simulations, Vivado or nextpnr builds and programming run from
+  buttons, with their output in the log. After programming, the other tabs
+  use the programmed build's link rate and channel count.
+- **Capture:** the `la.py capture` options as a form, plus Info and
+  Selftest. Captures go to `captures/` (Ctrl-R captures from any tab), and
+  Cancel aborts a capture that is still waiting for its trigger. The list
+  opens a capture in gtkwave, surfer or PulseView (Enter or Open), and runs
+  `decode.py` on it with the arguments you type, e.g. `uart --rx 0`.
+- **Serial:** pick the header, pins, baud and framing, then Connect. What
+  the target sends appears live (text or hex), and the line at the bottom
+  sends text with a chosen line ending (`\r`, `\n`, `\xNN` escapes
+  work). Pause returns the link to SUMP mode with the port still attached,
+  and Detach releases the pins. A capture while the bridge is live pauses
+  it, captures, and resumes it. The board buffers what the target sends in
+  the meantime.
+
+Settings are kept in `.la-tui.json` (not tracked).
+
 ### Capturing
 
 ```sh
@@ -153,6 +184,7 @@ sim/      la_tb.sv: drives the UART like a host and checks the results
           bridge_tb.sv: serial bridge against a model target UART
 scripts/  OSS CAD Suite flow (same layout as RV32-CPU) + Vivado fallback
 host/     la.py: capture to VCD/CSV, info, selftest, serial bridge terminal
+          tui.py + latui/: terminal UI; decode.py: SPI/I2C/UART decoder
 ```
 
 ## Protocol notes
@@ -184,7 +216,8 @@ metadata reports 128 KiB of sample memory, so sigrok works out the right
 limit for either case. `host/la.py` records channels 0-7 by default; pass
 `--channels 16` for all 16.
 
-Build parameters live at the top of `rtl/top.sv`:
+Build parameters live at the top of `rtl/top.sv` (the TUI's Build tab
+edits them for you):
 
 | Parameter   | Default | Meaning                                                    |
 |-------------|---------|------------------------------------------------------------|
