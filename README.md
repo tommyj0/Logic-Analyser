@@ -80,7 +80,8 @@ pip install -r host/requirements.txt   # pyserial and textual
 ./host/tui.py                          # or: ./host/tui.py --port /dev/ttyUSB1
 ```
 
-One screen for the whole loop, with three tabs (F1-F3):
+One screen for the whole loop, with three tabs (F1-F3). Press Ctrl+C twice
+to quit:
 
 - **Build:** set `CHANNELS`, `ADDR_W` (buffer depth), the host link `BAUD`
   and the bridge `FIFO_AW`. It shows the buffer size, a block-RAM estimate

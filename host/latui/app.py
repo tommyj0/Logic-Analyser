@@ -148,7 +148,7 @@ class DebugApp(App):
         Binding("f2", "tab('capture')", "Capture"),
         Binding("f3", "tab('serial')", "Serial"),
         Binding("ctrl+r", "capture", "Capture now"),
-        Binding("ctrl+q", "quit", "Quit"),
+        Binding("ctrl+c", "quit_twice", "Quit (twice)", key_display="^c ^c", priority=True),
     ]
 
     def __init__(self, port=None):
@@ -326,7 +326,7 @@ class DebugApp(App):
         if small:
             cover.update(f"[b]Terminal too small[/]\n\n"
                          f"needs {MIN_WIDTH} x {MIN_HEIGHT}, is {size.width} x {size.height}\n\n"
-                         f"enlarge the window or zoom out (Ctrl+Q quits)")
+                         f"enlarge the window or zoom out (Ctrl+C twice quits)")
             if not cover.display:
                 self.set_focus(None)            # keep keys away from hidden fields
         cover.display = small
@@ -384,6 +384,15 @@ class DebugApp(App):
             return int(self.query_one(sel, Input).value)
         except ValueError:
             return default
+
+    def action_quit_twice(self):
+        """Ctrl+C quits only when pressed twice within two seconds."""
+        now = time.monotonic()
+        if now - getattr(self, "_ctrl_c_at", -10.0) < 2.0:
+            self.exit()
+        else:
+            self._ctrl_c_at = now
+            self.notify("Press Ctrl+C again to quit", timeout=2)
 
     def action_tab(self, tab):
         # drop focus first: TabbedContent follows focus back to the old pane
