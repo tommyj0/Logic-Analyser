@@ -103,7 +103,8 @@ One screen for the whole loop, with three tabs (F1-F3):
   the meantime. **Detect baud** measures the target's rate on the RX pin (as
 `la.py serial -b auto` does) and sets the Baud field.
 
-Settings are kept in `.la-tui.json` (not tracked).
+The TUI needs a terminal of at least 110 × 36 characters, and covers itself
+with a notice while the window is smaller. Settings are kept in `.la-tui.json` (not tracked).
 
 ### Capturing
 

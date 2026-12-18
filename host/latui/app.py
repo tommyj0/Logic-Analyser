@@ -41,6 +41,7 @@ RATES = ["100M", "50M", "25M", "20M", "10M", "5M", "2M", "1M", "500k", "200k",
 BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800,
          921600, 1000000, 2000000, 3000000]
 PMOD_PINS = [1, 2, 3, 4, 7, 8, 9, 10]
+MIN_WIDTH, MIN_HEIGHT = 110, 36         # below this the forms and logs don't fit
 LINE_ENDINGS = {"none": b"", "LF": b"\n", "CR": b"\r", "CRLF": b"\r\n"}
 
 
@@ -115,6 +116,9 @@ def CCheckbox(*a, **k):
 class DebugApp(App):
     TITLE = "Basys 3 debug machine"
     CSS = """
+    Screen { layers: base cover; }
+    #too-small { layer: cover; dock: top; width: 100%; height: 100%; display: none;
+                 content-align: center middle; text-align: center; background: $background; }
     #topbar { height: 1; padding: 0 1; background: $boost; margin-bottom: 1; }
     #topbar Label { padding: 0 1 0 0; }
     #port { width: 20; }
@@ -165,6 +169,7 @@ class DebugApp(App):
     # ================================================================ layout
     def compose(self) -> ComposeResult:
         s = self.settings
+        yield Static(id="too-small")
         with Horizontal(id="topbar"):
             yield Label("Port")
             yield CInput(s.get("port", la.DEFAULT_PORT), id="port")
@@ -311,7 +316,23 @@ class DebugApp(App):
                     yield Button("Send", id="ser-send-btn", variant="primary", compact=True)
 
     # ================================================================ start / stop
+    def on_resize(self, event):
+        self.check_size(event.size)
+
+    def check_size(self, size):
+        """Cover everything with a notice while the terminal is too small."""
+        cover = self.query_one("#too-small", Static)
+        small = size.width < MIN_WIDTH or size.height < MIN_HEIGHT
+        if small:
+            cover.update(f"[b]Terminal too small[/]\n\n"
+                         f"needs {MIN_WIDTH} x {MIN_HEIGHT}, is {size.width} x {size.height}\n\n"
+                         f"enlarge the window or zoom out (Ctrl+Q quits)")
+            if not cover.display:
+                self.set_focus(None)            # keep keys away from hidden fields
+        cover.display = small
+
     def on_mount(self):
+        self.check_size(self.size)
         self.query_one("#cap-table", DataTable).add_columns("File", "Size", "Modified")
         self.refresh_channels()
         self.refresh_derived()
